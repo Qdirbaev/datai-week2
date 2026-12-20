@@ -18,8 +18,15 @@ from .report import carrier_report
 
 def write_csv(frame, path, **formats):
     table = frame.copy()
-    for column, spec in formats.items():
-        table[column] = ["" if pd.isna(v) else format(v, spec) for v in frame[column]]
+    for column in formats:
+        spec = formats[column]
+        values = []
+        for value in frame[column]:
+            if pd.isna(value):
+                values.append("")
+            else:
+                values.append(format(value, spec))
+        table[column] = values
     table.to_csv(path, index=False, encoding="utf-8", na_rep="")
 
 
@@ -50,13 +57,28 @@ def main(argv=None) -> int:
     write_csv(clean, out / "clean_shipments.csv", created_at=timestamp, updated_at=timestamp,
               promised_date="%Y-%m-%d", cost=".2f", weight_kg=".3f")
     write_csv(rejects, out / "rejects.csv")
-    metrics["on_time"] = metrics["on_time"].map({True: "true", False: "false"})
+    # Write true and false as text
+    time_values = []
+    for value in metrics["on_time"]:
+        if pd.isna(value):
+            time_values.append(None)
+        elif value:
+            time_values.append("true")
+        else:
+            time_values.append("false")
+    metrics["on_time"] = time_values
     write_csv(metrics, out / "delivery_metrics.csv", delivered_at=timestamp, transit_hours=".2f")
     write_csv(report, out / "carrier_report.csv", on_time_rate=".4f",
               avg_transit_hours=".2f", revenue_usd=".2f")
-    summary = dict(rows_read=len(raw), clean=len(clean), rejected=len(rejects),
-                   rejects_by_reason=rejects.reason.value_counts().to_dict(),
-                   events=stats, customers=len(customers))
+    # Count rejected rows
+    reason_counts = {}
+    for reason in rejects["reason"]:
+        if reason not in reason_counts:
+            reason_counts[reason] = 0
+        reason_counts[reason] += 1
+    summary = {"rows_read": len(raw), "clean": len(clean),
+               "rejected": len(rejects), "rejects_by_reason": reason_counts,
+               "events": stats, "customers": len(customers)}
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return 0
 
