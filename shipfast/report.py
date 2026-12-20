@@ -8,27 +8,49 @@ REPORT_COLUMNS = ["carrier_code", "carrier_name", "shipments", "delivered", "on_
 
 
 def carrier_report(clean: pd.DataFrame, metrics: pd.DataFrame, carriers: list[dict], get_rate) -> pd.DataFrame:
-    """T8. One row per carrier in carriers.json, sorted by carrier_code. get_rate(date, currency) -> float."""
-    from math import fsum
-
-    by_id = {m.shipment_id: m for m in metrics.itertuples(index=False)}
-    groups = {}
-    for row in clean.itertuples(index=False):
-        if row.status != "cancelled":
-            groups.setdefault(row.carrier_code, []).append(row)
-
-    results = []
-    for carrier in sorted(carriers, key=lambda c: c["code"]):
-        code = carrier["code"]
-        shipments = groups.get(code, [])
-        deliveries = [by_id[s.shipment_id] for s in shipments
-                      if pd.notna(by_id[s.shipment_id].delivered_at)]
-        flags = [m.on_time for m in deliveries if pd.notna(m.on_time)]
-        rate = round(sum(flags) / len(flags), 4) if flags else None
-        hours = (round(fsum(m.transit_hours for m in deliveries) / len(deliveries), 2)
-                 if deliveries else None)
-        revenue = fsum(float(s.cost) / get_rate(s.created_at.date(), s.currency)
-                       for s in shipments)
-        results.append((code, carrier["name"], len(shipments), len(deliveries),
-                        rate, hours, round(revenue, 2)))
-    return pd.DataFrame(results, columns=REPORT_COLUMNS, dtype=object)
+    """Build one report row for each carrier"""
+    # Find metrics by ID
+    metrics_by_id = {}
+    for index, metric in metrics.iterrows():
+        shipment_id = metric["shipment_id"]
+        metrics_by_id[shipment_id] = metric
+    rows = []
+    for carrier in carriers:
+        carrier_code = carrier["code"]
+        shipment_count = 0
+        delivered_count = 0
+        on_time_count = 0
+        known_time_count = 0
+        total_hours = 0
+        total_revenue = 0
+        # Read this carrier's shipments
+        for index, shipment in clean.iterrows():
+            if shipment["carrier_code"] != carrier_code:
+                continue
+            if shipment["status"] == "cancelled":
+                continue
+            shipment_count += 1
+            shipment_id = shipment["shipment_id"]
+            metric = metrics_by_id[shipment_id]
+            if pd.notna(metric["delivered_at"]):
+                delivered_count += 1
+                total_hours += metric["transit_hours"]
+            if pd.notna(metric["on_time"]):
+                known_time_count += 1
+                if metric["on_time"]:
+                    on_time_count += 1
+            day = shipment["created_at"].date()
+            currency = shipment["currency"]
+            rate = get_rate(day, currency)
+            total_revenue += float(shipment["cost"]) / rate
+        on_time_rate = None
+        average_hours = None
+        if known_time_count > 0:
+            on_time_rate = round(on_time_count / known_time_count, 4)
+        if delivered_count > 0:
+            average_hours = round(total_hours / delivered_count, 2)
+        rows.append([carrier_code, carrier["name"], shipment_count, delivered_count,
+                     on_time_rate, average_hours, round(total_revenue, 2)])
+    report = pd.DataFrame(rows, columns=REPORT_COLUMNS, dtype=object)
+    report = report.sort_values("carrier_code")
+    return report.reset_index(drop=True)
