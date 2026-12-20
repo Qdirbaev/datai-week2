@@ -28,22 +28,32 @@ def read_shipments(path) -> pd.DataFrame:
 
 def clean_shipments(raw: pd.DataFrame, carriers: list[dict], cities: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
     """T4. Returns (clean, rejects). See TASKS.md for the exact rules, columns and order."""
-    codes = {c["code"].strip().upper() for c in carriers}
-    names = {alias.strip().casefold(): city for city, aliases in cities.items()
-             for alias in [city, *aliases]}
+    # Save carrier codes
+    codes = set()
+    for carrier in carriers:
+        codes.add(carrier["code"].strip().upper())
+    # Save city names
+    names = {}
+    for city in cities:
+        names[city.strip().casefold()] = city
+        for alias in cities[city]:
+            names[alias.strip().casefold()] = city
+    # Keep newest rows
     latest = {}
     rejects = []
     for n, row in enumerate(raw.itertuples(index=False), 1):
         sid = row.shipment_id.strip()
         if not sid:
             rejects.append((n, "", "MISSING_ID"))
-        # ISO strings sort chronologically. A tie goes to the later input row.
+        # Keep later row
         elif sid not in latest or row.updated_at >= latest[sid][1].updated_at:
             latest[sid] = (n, row)
 
+    # Check saved rows
     records = []
     for sid in sorted(latest):
         n, row = latest[sid]
+        # Check date, weight, cost
         try:
             reason = "BAD_DATE"
             created = parse_datetime(row.created_at)
@@ -62,6 +72,7 @@ def clean_shipments(raw: pd.DataFrame, carriers: list[dict], cities: dict) -> tu
             rejects.append((n, sid, reason))
             continue
 
+        # Check names and status
         code = row.carrier_code.strip().upper()
         origin = names.get(row.origin_city.strip().casefold())
         dest = names.get(row.dest_city.strip().casefold())
