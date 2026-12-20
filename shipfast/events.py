@@ -61,24 +61,44 @@ def read_events(folder) -> tuple[pd.DataFrame, dict]:
 
 
 def delivery_metrics(clean: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
-    """T6. One row per clean shipment: shipment_id, delivered_at, transit_hours, on_time."""
-    starts = dict(zip(clean.shipment_id, clean.created_at))
-    first = {}
-    for event in events.itertuples(index=False):
-        sid = event.shipment_id
-        if event.type != "delivered" or sid not in starts or event.ts < starts[sid]:
+    """Calculate delivery time for each shipment"""
+    # Save start times
+    start_times = {}
+    for index, shipment in clean.iterrows():
+        shipment_id = shipment["shipment_id"]
+        start_times[shipment_id] = shipment["created_at"]
+    delivery_times = {}
+    # Find first delivery
+    for index, event in events.iterrows():
+        shipment_id = event["shipment_id"]
+        if shipment_id not in start_times:
             continue
-        if sid not in first or event.ts < first[sid]:
-            first[sid] = event.ts
-
+        if event["type"] != "delivered":
+            continue
+        event_time = event["ts"]
+        if event_time < start_times[shipment_id]:
+            continue
+        if shipment_id not in delivery_times:
+            delivery_times[shipment_id] = event_time
+        elif event_time < delivery_times[shipment_id]:
+            delivery_times[shipment_id] = event_time
+    # Build results
     rows = []
-    for row in clean.sort_values("shipment_id").itertuples(index=False):
-        end = None if row.status == "cancelled" else first.get(row.shipment_id)
-        hours = on_time = None
-        if end is not None:
-            hours = round((end - row.created_at).total_seconds() / 3600, 2)
-            if pd.notna(row.promised_date):
-                on_time = end.date() <= row.promised_date
-        rows.append((row.shipment_id, end, hours, on_time))
-    return pd.DataFrame(rows, dtype=object,
-                        columns=["shipment_id", "delivered_at", "transit_hours", "on_time"])
+    for index, shipment in clean.iterrows():
+        shipment_id = shipment["shipment_id"]
+        delivered_at = None
+        transit_hours = None
+        on_time = None
+        if shipment["status"] != "cancelled":
+            if shipment_id in delivery_times:
+                delivered_at = delivery_times[shipment_id]
+                start_time = shipment["created_at"]
+                hours = (delivered_at - start_time).total_seconds() / 3600
+                transit_hours = round(hours, 2)
+                promised_date = shipment["promised_date"]
+                if pd.notna(promised_date):
+                    on_time = delivered_at.date() <= promised_date
+        rows.append([shipment_id, delivered_at, transit_hours, on_time])
+    result = pd.DataFrame(rows, columns=["shipment_id", "delivered_at", "transit_hours", "on_time"], dtype=object)
+    result = result.sort_values("shipment_id")
+    return result.reset_index(drop=True)
